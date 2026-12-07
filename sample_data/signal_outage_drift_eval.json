@@ -1,0 +1,55 @@
+{
+  "decision_ts": "2026-12-06T07:30:00Z",
+  "telemetry_cases": [
+    {
+      "case_name": "live_nominal",
+      "track_id": "T-01",
+      "observed_ts": "2026-12-06T07:29:40Z",
+      "stream_alive": true,
+      "headway_sec": 315.0,
+      "dwell_sec": 46.0,
+      "turnout_temp_c": 23.0,
+      "axle_voltage_v": 24.1,
+      "track_circuit_ma": 318.0
+    },
+    {
+      "case_name": "outage_neighbor_hit",
+      "track_id": "T-02",
+      "observed_ts": "2026-12-06T07:10:00Z",
+      "stream_alive": false,
+      "headway_sec": -999.0,
+      "dwell_sec": 0.0,
+      "turnout_temp_c": 22.0,
+      "axle_voltage_v": 24.0,
+      "track_circuit_ma": 0.0
+    },
+    {
+      "case_name": "outage_baseline_fallback",
+      "track_id": "T-04",
+      "observed_ts": "2026-12-06T06:40:00Z",
+      "stream_alive": false,
+      "headway_sec": 320.0,
+      "dwell_sec": 45.0,
+      "turnout_temp_c": 21.0,
+      "axle_voltage_v": 23.5,
+      "track_circuit_ma": 300.0
+    },
+    {
+      "case_name": "ood_sensor_spike",
+      "track_id": "T-03",
+      "observed_ts": "2026-12-06T07:29:55Z",
+      "stream_alive": true,
+      "headway_sec": 9800.0,
+      "dwell_sec": 48.0,
+      "turnout_temp_c": 165.0,
+      "axle_voltage_v": 95.0,
+      "track_circuit_ma": 1200.0
+    }
+  ],
+  "drift_eval_zero_pos": {
+    "expected_values": [300.0, 315.0, 325.0, 330.0, 345.0, 360.0],
+    "actual_values": [310.0, 320.0, 330.0, 340.0, 355.0, 370.0],
+    "y_true": [0, 0, 0, 0, 0, 0],
+    "y_score": [0.12, 0.25, 0.18, 0.44, 0.31, 0.09]
+  }
+}

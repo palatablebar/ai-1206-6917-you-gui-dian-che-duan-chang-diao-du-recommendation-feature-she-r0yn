@@ -1,0 +1,19 @@
+services:
+  tram-depot-feats:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19417:8000"
+    environment:
+      TRAM_HOST: "0.0.0.0"
+      TRAM_PORT: "8000"
+      TRAM_DB_PATH: "/tmp/tram_depot_feats.sqlite3"
+      TRAM_AUDIT_EXPORT_PATH: "/tmp/tram_depot_audit_snapshot.json"
+      TRAM_POLICY_PATH: "/app/configs/tram_feature_policy.json"
+      TRAM_BASELINE_PATH: "/app/configs/depot_baseline_stats.json"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

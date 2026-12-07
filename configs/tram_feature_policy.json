@@ -1,0 +1,63 @@
+{
+  "active_schema_version": "v3",
+  "stream_guard": {
+    "max_lookback_sec": 7200,
+    "strip_future_fields": [
+      "future_on_time_rate",
+      "realized_punctuality_label",
+      "next_departure_delay_sec",
+      "post_dispatch_on_time"
+    ],
+    "null_sentinels": ["", "N/A", "NA", "null", "NULL", "--", -999, -9999]
+  },
+  "turnout_schema": {
+    "speed_bin_edges_kph": [0.0, 15.0, 25.0, 40.0, 60.0],
+    "aspect_severity_map": {
+      "STOP": 1.0,
+      "R": 1.0,
+      "SHUNT": 0.7,
+      "CAUTION": 0.45,
+      "Y": 0.45,
+      "PROCEED": 0.0,
+      "G": 0.0
+    },
+    "track_buckets": 16
+  },
+  "welford": {
+    "eps": 1e-8,
+    "clip_z": 8.0,
+    "feature_names": ["headway_sec", "dwell_sec", "turnaround_sec", "speed_limit_kph"]
+  },
+  "signal_mux": {
+    "live_ttl_sec": 90,
+    "neighbor_ttl_sec": 600,
+    "ood_energy_threshold": 16.0,
+    "physical_bounds": {
+      "headway_sec": [15.0, 3600.0],
+      "dwell_sec": [5.0, 1800.0],
+      "turnout_temp_c": [-45.0, 95.0],
+      "axle_voltage_v": [0.0, 60.0],
+      "track_circuit_ma": [0.0, 800.0]
+    }
+  },
+  "batch_packer": {
+    "pad_sentinel": -9999.0,
+    "parity_tolerance": 1e-6,
+    "projection_weights": [0.42, -0.31, 0.27, 0.18, -0.22, 0.15]
+  },
+  "drift_probe": {
+    "num_bins": 10,
+    "psi_warn_threshold": 0.15,
+    "psi_alert_threshold": 0.25,
+    "outage_alert_rate": 0.30,
+    "eps": 1e-6
+  },
+  "contract_dag_edges": {
+    "depot_stream_guard": [],
+    "turnout_schema_bridge": ["depot_stream_guard"],
+    "headway_welford_stat": ["depot_stream_guard"],
+    "signal_outage_mux": ["turnout_schema_bridge"],
+    "tram_batch_packer": ["headway_welford_stat", "signal_outage_mux"],
+    "depot_feat_audit": ["tram_batch_packer"]
+  }
+}

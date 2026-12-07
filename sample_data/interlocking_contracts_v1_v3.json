@@ -1,0 +1,38 @@
+{
+  "payloads": [
+    {
+      "schema_version": "v1",
+      "track_id": "T-01",
+      "turnout_position": 0,
+      "occupancy_code": 1,
+      "aspect_signal": "G",
+      "route_locked": true,
+      "speed_limit_kph": 35.0
+    },
+    {
+      "schema_version": "v2",
+      "track_id": "T-02",
+      "turnout_position": "REVERSE",
+      "occupancy_code": 1,
+      "aspect_signal": "SHUNT",
+      "route_locked": true,
+      "speed_band": "LOW_25"
+    },
+    {
+      "schema_version": "v3",
+      "track_id": "T-03",
+      "turnout_position": "NORMAL",
+      "occupancy_code": 0,
+      "aspect_signal": "PROCEED",
+      "route_locked": true,
+      "speed_limit_kph": 45.0,
+      "shunt_mode": false,
+      "axle_counter_delta": 0
+    }
+  ],
+  "cyclic_dag_example": {
+    "depot_stream_guard": ["depot_feat_audit"],
+    "turnout_schema_bridge": ["depot_stream_guard"],
+    "depot_feat_audit": ["turnout_schema_bridge"]
+  }
+}

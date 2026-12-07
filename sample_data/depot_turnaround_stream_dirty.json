@@ -1,0 +1,63 @@
+{
+  "decision_ts": "2026-12-06T07:30:00Z",
+  "fit_cutoff_ts": "2026-12-06T06:00:00Z",
+  "streams": [
+    {
+      "tram_id": "００４２\u200b",
+      "depot_track": "T-01",
+      "events": [
+        {
+          "event_ts": "2026-12-06T07:12:00Z",
+          "event_kind": "turnaround_entry",
+          "headway_sec": 310.0,
+          "dwell_sec": 44.0,
+          "turnaround_sec": 245.0,
+          "turnout_state": "NORMAL",
+          "future_on_time_rate": 0.985,
+          "realized_punctuality_label": 1
+        },
+        {
+          "event_ts": "2026-12-06T07:25:00Z",
+          "event_kind": "berth_stop",
+          "headway_sec": -999,
+          "dwell_sec": "N/A",
+          "turnaround_sec": 252.0,
+          "turnout_state": "NORMAL",
+          "next_departure_delay_sec": 12.0
+        },
+        {
+          "event_ts": "2026-12-06T07:30:05Z",
+          "event_kind": "post_dispatch_feedback",
+          "headway_sec": 290.0,
+          "dwell_sec": 39.0,
+          "turnaround_sec": 230.0,
+          "turnout_state": "REVERSE",
+          "future_on_time_rate": 0.992,
+          "post_dispatch_on_time": 1
+        }
+      ]
+    },
+    {
+      "tram_id": "0007",
+      "depot_track": "T-03",
+      "events": [
+        {
+          "event_ts": "2026-12-06T07:18:00+08:00",
+          "event_kind": "turnaround_entry",
+          "headway_sec": 340.0,
+          "dwell_sec": 51.0,
+          "turnaround_sec": 272.0,
+          "turnout_state": "REVERSE"
+        },
+        {
+          "event_ts": "2026-12-06T07:28:00Z",
+          "event_kind": "signal_clear",
+          "headway_sec": 335.0,
+          "dwell_sec": 49.0,
+          "turnaround_sec": 265.0,
+          "turnout_state": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

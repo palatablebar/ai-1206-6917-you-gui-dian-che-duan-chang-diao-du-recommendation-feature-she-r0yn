@@ -1,0 +1,28 @@
+{
+  "fit_cutoff_ts": "2026-12-05T06:00:00Z",
+  "historical_records": [
+    {"tram_id": "0001", "track_id": "T-01", "event_ts": "2026-12-05T04:10:00Z", "headway_sec": 300.0, "dwell_sec": 45.0, "turnaround_sec": 240.0, "speed_limit_kph": 35.0},
+    {"tram_id": "0002", "track_id": "T-01", "event_ts": "2026-12-05T04:15:30Z", "headway_sec": 330.0, "dwell_sec": 50.0, "turnaround_sec": 265.0, "speed_limit_kph": 35.0},
+    {"tram_id": "0003", "track_id": "T-02", "event_ts": "2026-12-05T04:21:00Z", "headway_sec": 315.0, "dwell_sec": 42.0, "turnaround_sec": 250.0, "speed_limit_kph": 40.0},
+    {"tram_id": "0004", "track_id": "T-02", "event_ts": "2026-12-05T04:27:00Z", "headway_sec": 360.0, "dwell_sec": 55.0, "turnaround_sec": 285.0, "speed_limit_kph": 40.0},
+    {"tram_id": "0005", "track_id": "T-03", "event_ts": "2026-12-05T04:32:00Z", "headway_sec": 295.0, "dwell_sec": 38.0, "turnaround_sec": 220.0, "speed_limit_kph": 25.0},
+    {"tram_id": "0006", "track_id": "T-03", "event_ts": "2026-12-05T04:38:00Z", "headway_sec": 345.0, "dwell_sec": 48.0, "turnaround_sec": 270.0, "speed_limit_kph": 25.0},
+    {"tram_id": "0007", "track_id": "T-04", "event_ts": "2026-12-05T04:44:00Z", "headway_sec": 310.0, "dwell_sec": 44.0, "turnaround_sec": 248.0, "speed_limit_kph": 30.0},
+    {"tram_id": "0008", "track_id": "T-04", "event_ts": "2026-12-05T04:50:00Z", "headway_sec": 350.0, "dwell_sec": 52.0, "turnaround_sec": 275.0, "speed_limit_kph": 30.0},
+    {"tram_id": "0009", "track_id": "T-05", "event_ts": "2026-12-05T04:56:00Z", "headway_sec": 325.0, "dwell_sec": 46.0, "turnaround_sec": 255.0, "speed_limit_kph": 35.0},
+    {"tram_id": "0010", "track_id": "T-05", "event_ts": "2026-12-05T05:02:00Z", "headway_sec": 340.0, "dwell_sec": 49.0, "turnaround_sec": 268.0, "speed_limit_kph": 35.0}
+  ],
+  "depot_baselines": {
+    "T-01": {"headway_sec": 318.0, "dwell_sec": 47.0, "turnout_temp_c": 22.5, "axle_voltage_v": 24.0, "track_circuit_ma": 320.0, "headway_std": 28.0, "dwell_std": 6.5, "temp_std": 8.0, "voltage_std": 2.0, "current_std": 35.0},
+    "T-02": {"headway_sec": 335.0, "dwell_sec": 49.0, "turnout_temp_c": 23.0, "axle_voltage_v": 24.2, "track_circuit_ma": 315.0, "headway_std": 30.0, "dwell_std": 7.0, "temp_std": 8.0, "voltage_std": 2.0, "current_std": 35.0},
+    "T-03": {"headway_sec": 320.0, "dwell_sec": 43.0, "turnout_temp_c": 21.8, "axle_voltage_v": 23.8, "track_circuit_ma": 305.0, "headway_std": 26.0, "dwell_std": 6.0, "temp_std": 8.0, "voltage_std": 2.0, "current_std": 35.0},
+    "DEFAULT": {"headway_sec": 325.0, "dwell_sec": 47.0, "turnout_temp_c": 22.0, "axle_voltage_v": 24.0, "track_circuit_ma": 310.0, "headway_std": 30.0, "dwell_std": 7.0, "temp_std": 8.0, "voltage_std": 2.5, "current_std": 40.0}
+  },
+  "neighbor_topology": {
+    "T-01": ["T-02", "T-03"],
+    "T-02": ["T-01", "T-03"],
+    "T-03": ["T-02", "T-04"],
+    "T-04": ["T-03", "T-05"],
+    "T-05": ["T-04", "T-01"]
+  }
+}
