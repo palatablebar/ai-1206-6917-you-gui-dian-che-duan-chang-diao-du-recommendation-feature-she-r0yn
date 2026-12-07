@@ -89,6 +89,7 @@ class TramFeatureHub:
             policy=self.mux_cfg,
             depot_baselines=self.baseline_data.get("depot_baselines"),
             neighbor_topology=self.baseline_data.get("neighbor_topology"),
+            cache_store=self.wal_store,
         )
         self.audit_ledger = DepotFeatureAuditLedger()
         existing_entries = self.wal_store.load_audit_entries()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 
 
 class OutageTier(str, Enum):
@@ -35,6 +35,15 @@ class MuxPolicyConfig:
     physical_bounds: dict[str, tuple[float, float]] = field(
         default_factory=lambda: dict(DEFAULT_PHYSICAL_BOUNDS)
     )
+    enable_neighbor_borrow: bool = True
+    # Reject a neighbor whose live reading deviates from its own historical baseline
+    # beyond this many standard deviations on any channel (its offset cannot be trusted).
+    neighbor_baseline_gate_z: float = 2.5
+    # Reject a neighbor when the inter-track baseline gap itself is too wide to map safely.
+    neighbor_offset_gate_z: float = 4.0
+    # Shrinkage applied to the neighbor-vs-its-baseline residual when calibrating:
+    # target_est = target_baseline + shrink * (neighbor_obs - neighbor_baseline).
+    calibration_shrink: float = 1.0
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "MuxPolicyConfig":
@@ -50,6 +59,10 @@ class MuxPolicyConfig:
             neighbor_ttl_sec=float(raw.get("neighbor_ttl_sec", 600.0)),
             ood_energy_threshold=float(raw.get("ood_energy_threshold", 16.0)),
             physical_bounds=bounds,
+            enable_neighbor_borrow=bool(raw.get("enable_neighbor_borrow", True)),
+            neighbor_baseline_gate_z=float(raw.get("neighbor_baseline_gate_z", 2.5)),
+            neighbor_offset_gate_z=float(raw.get("neighbor_offset_gate_z", 4.0)),
+            calibration_shrink=min(1.0, max(0.0, float(raw.get("calibration_shrink", 1.0)))),
         )
 
 
@@ -116,6 +129,9 @@ class MuxResolutionResult:
     ood_reasons: tuple[str, ...]
     config_hash: str
     fallback_used: bool
+    calibration: dict[str, Any] = field(default_factory=dict)
+    neighbor_candidates: tuple[dict[str, Any], ...] = ()
+    stale_sample_dropped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize resolution outcome to JSON-ready dict."""
@@ -130,4 +146,30 @@ class MuxResolutionResult:
             "ood_reasons": list(self.ood_reasons),
             "config_hash": self.config_hash,
             "fallback_used": self.fallback_used,
+            "calibration": dict(self.calibration),
+            "neighbor_candidates": [dict(c) for c in self.neighbor_candidates],
+            "stale_sample_dropped": self.stale_sample_dropped,
         }
+
+
+class NeighborCacheStore(Protocol):
+    """Persistence hook allowing neighbor telemetry cache to survive process restarts."""
+
+    def save_neighbor_cache_entry(
+        self,
+        cache_key: str,
+        track_id: str,
+        config_hash: str,
+        observed_ts: str,
+        features: Mapping[str, float],
+    ) -> None:
+        """Upsert one neighbor telemetry sample keyed by config_hash and track."""
+        ...
+
+    def load_neighbor_cache_entries(self, config_hash: str) -> list[dict[str, Any]]:
+        """Load all unexpired-policy-agnostic samples bound to one config_hash."""
+        ...
+
+    def purge_neighbor_cache(self, retain_config_hash: str | None) -> int:
+        """Delete stored samples, optionally retaining entries of one config_hash."""
+        ...

@@ -9,7 +9,7 @@
 - `depot_stream_guard`：严格执行 `event_ts <= decision_ts` 时间窗口截断，剥离未来发车正点率标签，并保护车号前导零与空值哨兵。
 - `turnout_schema_bridge`：支持道岔/股道联锁特征 `v1 -> v2 -> v3` 跨代映射、分箱对齐及 `config_hash` 失效校验。
 - `headway_welford_stat`：单趟 Welford 在线均值/方差统计拟合与标准化，严格隔离历史训练时间窗并对零方差通道安全归零。
-- `signal_outage_mux`：信号机/应答器断流三级降级切换（实时流 -> 近邻股道缓存 -> 段场历史基线）与异常物理传感器 OOD 拒判。
+- `signal_outage_mux`：信号机/应答器断流三级降级切换（实时流 -> 近邻股道缓存 -> 段场历史基线）与异常物理传感器 OOD 拒判；邻道借用经自基线/股道间基线差双门限审查与逐通道基线偏移校准，缓存写入带乱序时间戳门卫并持久化至 SQLite，支持同契约重启恢复与契约切换后旧缓存隔离。
 - `tram_batch_packer`：动态 Padding 掩码隔离批打包，保证单条推理与动态拼批输出差异 `< 1e-6`。
 - `tram_contract_vault`：特征契约版本升版与回切，SQLite WAL `BEGIN IMMEDIATE` 乐观锁、特征血缘 DAG 环路检测及 `config_hash` 广播失效。
 - `depot_feat_audit`：特征帧契约血缘与兜底切换哈希链台账，支持同目录临时文件 + `os.replace` 原子 JSON 导出。

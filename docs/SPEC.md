@@ -17,9 +17,29 @@
 ## 3. 信号断流三级兜底与 OOD 门限
 
 - `L1_LIVE`：信号流在线、心跳延迟 `<= 90s` 且通过物理界限与马氏能量阈值检测（`ood_energy <= 16.0`）。
-- `L2_NEIGHBOR`：实时流失效或超期时，读取同一 `config_hash` 下近邻股道在 `<= 600s` 内的有效缓存。
-- `L3_BASELINE`：近邻缓存缺失或失效时，回退至 `configs/depot_baseline_stats.json` 中对应股道或 `DEFAULT` 段场历史基线。
+- `L2_NEIGHBOR`：实时流失效或超期时，读取同一 `config_hash` 下近邻股道在 `<= 600s` 内的有效缓存，并先通过两道借用门限再做基线偏移校准。
+- `L3_BASELINE`：近邻缓存缺失、全部未通过门限或借用被关闭时，回退至 `configs/depot_baseline_stats.json` 中对应股道或 `DEFAULT` 段场历史基线。
 - `OOD_REJECTED`：传感器读数出现非有限数、越界物理值或高能量偏离时触发显式拒判并记录原因。
+
+### 3.1 邻道借用资格门限（何时借用）
+
+- **TTL 新鲜度门限**：邻道样本决策龄期必须满足 `0 <= age <= neighbor_ttl_sec`，重启后从持久化缓存恢复的样本同样接受此门限检查。
+- **邻道自基线门限**（`neighbor_baseline_gate_z`，默认 `2.5`）：任一通道 `|邻道观测 - 邻道基线| / 邻道标准差` 超限时，判定该邻道自身已偏离历史分布，拒绝借用，避免把异常读数经校准放大。
+- **股道间基线差门限**（`neighbor_offset_gate_z`，默认 `4.0`）：任一通道 `|邻道基线 - 目标股道基线| / 目标股道标准差` 超限时，判定两条股道基线差异过大、映射不可信，拒绝借用。
+- **总开关**（`enable_neighbor_borrow`，默认 `true`）：关闭后跳过邻道检索，直接进入 `L3_BASELINE`，`outage_reason` 标记为 `neighbor_borrow_disabled`。
+- 门限拒绝时 `outage_reason` 标记为 `neighbor_gate_rejected`，每个候选股道的拒绝原因通过 `neighbor_candidates[].rejection_reasons` 逐条返回；多个合格邻道中取 `observed_ts` 最新者，无需等待全部邻道到齐。
+
+### 3.2 邻道读数校准（怎样校准）
+
+- 采用逐通道基线偏移加收缩的映射公式：`目标估计 = 目标股道基线 + calibration_shrink * (邻道观测 - 邻道基线)`，`calibration_shrink` 默认 `1.0` 且被钳制在 `[0, 1]`。
+- 校准仅平移相对残差，不直接采用邻道原始读数，防止“邻道基线差得多，直接取新读数放大偏差”。
+- `MuxResolutionResult.calibration` 返回 `method`、`raw_source_track_id`、`selected_track_id`、`shrink`、各通道基线偏移量与候选龄期；原始读数保留在 `neighbor_candidates` 中便于审计。
+
+### 3.3 乱序补报防护与缓存生命周期
+
+- 同 `(config_hash, track_id)` 的缓存写入执行单调时间戳门卫：`observed_ts <= 已缓存时间戳` 的迟到补报一律拒绝并累加 `stale_write_rejected_count`，实时帧以 `stale_sample_dropped=true` 标注，旧样本不能挤掉同股道新样本。
+- 邻道缓存持久化于 SQLite `depot_telemetry_cache` 表（主键含 `config_hash`）。服务重启后，当前激活契约哈希下未过期的缓存自动恢复并可继续出帧；TTL 在读取时判定，过期样本仅拒绝借用而不污染特征。
+- 契约升版或回切产生新 `config_hash` 后，内存与持久化层中其它哈希的旧版缓存立即清除；重启后的进程只加载激活哈希的行，旧版缓存无法进入新特征帧。
 
 ## 4. HTTP API 端点
 

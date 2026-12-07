@@ -32,6 +32,10 @@
     "live_ttl_sec": 90,
     "neighbor_ttl_sec": 600,
     "ood_energy_threshold": 16.0,
+    "enable_neighbor_borrow": true,
+    "neighbor_baseline_gate_z": 2.5,
+    "neighbor_offset_gate_z": 4.0,
+    "calibration_shrink": 1.0,
     "physical_bounds": {
       "headway_sec": [15.0, 3600.0],
       "dwell_sec": [5.0, 1800.0],

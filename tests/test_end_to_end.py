@@ -214,3 +214,115 @@ class TestEndToEndTramDepotFeats(unittest.TestCase):
             entries2 = hub2.audit_ledger.list_entries()
             self.assertEqual(len(entries2), count1)
             self.assertTrue(hub2.audit_ledger.verify_hash_chain().valid)
+
+    def test_feature_frame_exposes_neighbor_source_track_and_calibration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hub = self._make_hub(tmpdir)
+            # T-01 live frame seeds the neighbor cache through the real pipeline
+            hub.assemble_frame(
+                {"tram_id": "0021", "depot_track": "T-01", "decision_ts": "2026-12-06T07:30:00Z"}
+            )
+            frame = hub.assemble_frame(
+                {
+                    "tram_id": "0022",
+                    "depot_track": "T-02",
+                    "decision_ts": "2026-12-06T07:30:00Z",
+                    "telemetry": {
+                        "track_id": "T-02",
+                        "observed_ts": "2026-12-06T07:05:00Z",
+                        "stream_alive": False,
+                    },
+                }
+            )
+            mux_block = frame["signal_mux"]
+            self.assertEqual(mux_block["tier"], "L2_NEIGHBOR")
+            self.assertEqual(mux_block["source_track_id"], "T-01")
+            self.assertEqual(mux_block["calibration"]["method"], "baseline_offset_shrink")
+            self.assertEqual(mux_block["calibration"]["selected_track_id"], "T-01")
+            self.assertTrue(mux_block["neighbor_candidates"])
+            self.assertEqual(
+                {c["track_id"] for c in mux_block["neighbor_candidates"]},
+                {"T-01", "T-03"},
+            )
+            self.assertEqual(frame["config_hash"], hub.contract_vault.get_active_contract().config_hash)
+
+    def test_neighbor_cache_recovers_from_wal_after_hub_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "mux_persist.sqlite3"
+            root = self._project_root()
+            hub1 = TramFeatureHub(
+                db_path=db_path,
+                policy_path=root / "configs" / "tram_feature_policy.json",
+                baseline_path=root / "configs" / "depot_baseline_stats.json",
+            )
+            hub1.assemble_frame(
+                {"tram_id": "0031", "depot_track": "T-01", "decision_ts": "2026-12-06T07:30:00Z"}
+            )
+            self.assertEqual(hub1.outage_mux.neighbor_cache_size, 1)
+
+            hub2 = TramFeatureHub(
+                db_path=db_path,
+                policy_path=root / "configs" / "tram_feature_policy.json",
+                baseline_path=root / "configs" / "depot_baseline_stats.json",
+            )
+            # Same contract: the unexpired neighbor cache is rehydrated from WAL
+            self.assertEqual(hub2.outage_mux.neighbor_cache_size, 1)
+            frame = hub2.assemble_frame(
+                {
+                    "tram_id": "0032",
+                    "depot_track": "T-02",
+                    "decision_ts": "2026-12-06T07:30:00Z",
+                    "telemetry": {
+                        "track_id": "T-02",
+                        "observed_ts": "2026-12-06T07:05:00Z",
+                        "stream_alive": False,
+                    },
+                }
+            )
+            self.assertEqual(frame["signal_mux"]["tier"], "L2_NEIGHBOR")
+            self.assertEqual(frame["signal_mux"]["source_track_id"], "T-01")
+
+    def test_contract_switch_purges_legacy_neighbor_cache_across_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "mux_switch.sqlite3"
+            root = self._project_root()
+            hub1 = TramFeatureHub(
+                db_path=db_path,
+                policy_path=root / "configs" / "tram_feature_policy.json",
+                baseline_path=root / "configs" / "depot_baseline_stats.json",
+            )
+            hub1.assemble_frame(
+                {"tram_id": "0041", "depot_track": "T-01", "decision_ts": "2026-12-06T07:30:00Z"}
+            )
+            active = hub1.contract_vault.get_active_contract()
+            upgrade = hub1.upgrade_contract(
+                expected_version=active.version,
+                schema_family="v3",
+                payload=dict(active.payload, release="rev-mux"),
+                dag_edges=active.dag_edges,
+            )
+            self.assertEqual(hub1.outage_mux.neighbor_cache_size, 0)
+            legacy_rows = hub1.wal_store.load_neighbor_cache_entries(active.config_hash)
+            self.assertEqual(legacy_rows, [])
+
+            hub2 = TramFeatureHub(
+                db_path=db_path,
+                policy_path=root / "configs" / "tram_feature_policy.json",
+                baseline_path=root / "configs" / "depot_baseline_stats.json",
+            )
+            self.assertEqual(hub2.outage_mux.active_config_hash, upgrade["new_config_hash"])
+            self.assertEqual(hub2.outage_mux.neighbor_cache_size, 0)
+            frame = hub2.assemble_frame(
+                {
+                    "tram_id": "0042",
+                    "depot_track": "T-02",
+                    "decision_ts": "2026-12-06T07:30:00Z",
+                    "telemetry": {
+                        "track_id": "T-02",
+                        "observed_ts": "2026-12-06T07:05:00Z",
+                        "stream_alive": False,
+                    },
+                }
+            )
+            self.assertEqual(frame["signal_mux"]["tier"], "L3_BASELINE")
+            self.assertEqual(frame["signal_mux"]["config_hash"], upgrade["new_config_hash"])

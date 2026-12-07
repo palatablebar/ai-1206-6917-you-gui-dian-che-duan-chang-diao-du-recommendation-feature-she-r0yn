@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 from typing import Any, Mapping
@@ -9,6 +10,7 @@ from typing import Any, Mapping
 from tram_depot_feats.signal_outage_mux.contracts import (
     MuxPolicyConfig,
     MuxResolutionResult,
+    NeighborCacheStore,
     OutageTier,
     SignalTelemetryReading,
 )
@@ -21,6 +23,8 @@ _SENSOR_STD_KEYS: dict[str, str] = {
     "axle_voltage_v": "voltage_std",
     "track_circuit_ma": "current_std",
 }
+
+_SENSOR_CHANNELS: tuple[str, ...] = tuple(_SENSOR_STD_KEYS.keys())
 
 _DEFAULT_BASELINE: dict[str, float] = {
     "headway_sec": 325.0,
@@ -56,6 +60,10 @@ def _parse_utc_epoch(value: Any) -> float | None:
     else:
         dt = dt.astimezone(timezone.utc)
     return dt.timestamp()
+
+
+def _epoch_to_iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def assess_sensor_ood(
@@ -94,6 +102,41 @@ def assess_sensor_ood(
     return bool(reasons), energy, tuple(reasons)
 
 
+@dataclass(frozen=True)
+class _NeighborCandidate:
+    track_id: str
+    observed_epoch: float
+    age_sec: float
+    eligible: bool
+    rejection_reasons: tuple[str, ...]
+    raw_features: dict[str, float]
+    max_self_baseline_z: float
+    max_offset_z: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "track_id": self.track_id,
+            "observed_ts": (
+                _epoch_to_iso(self.observed_epoch)
+                if math.isfinite(self.observed_epoch)
+                else None
+            ),
+            "age_sec": round(self.age_sec, 3) if math.isfinite(self.age_sec) else None,
+            "eligible": self.eligible,
+            "rejection_reasons": list(self.rejection_reasons),
+            "max_self_baseline_z": (
+                round(self.max_self_baseline_z, 4)
+                if math.isfinite(self.max_self_baseline_z)
+                else None
+            ),
+            "max_offset_z": (
+                round(self.max_offset_z, 4)
+                if math.isfinite(self.max_offset_z)
+                else None
+            ),
+        }
+
+
 class SignalOutageMultiplexer:
     """Resolves track features across Live -> Neighbor Cache -> Depot Baseline with OOD protection."""
 
@@ -103,6 +146,7 @@ class SignalOutageMultiplexer:
         depot_baselines: Mapping[str, Mapping[str, float]] | None = None,
         neighbor_topology: Mapping[str, list[str] | tuple[str, ...]] | None = None,
         active_config_hash: str = "bootstrap-v3",
+        cache_store: NeighborCacheStore | None = None,
     ) -> None:
         self._policy = policy or MuxPolicyConfig()
         self._baselines: dict[str, dict[str, float]] = {
@@ -120,8 +164,12 @@ class SignalOutageMultiplexer:
                     str(n).upper() for n in neighbors
                 )
         self._active_config_hash = active_config_hash
+        self._cache_store = cache_store
+        # In-memory cache: (config_hash, track_id) -> (observed_epoch, features)
         self._neighbor_cache: dict[tuple[str, str], tuple[float, dict[str, float]]] = {}
         self._invalidation_count = 0
+        self._stale_write_rejected_count = 0
+        self._restore_neighbor_cache()
 
     @property
     def active_config_hash(self) -> str:
@@ -138,12 +186,65 @@ class SignalOutageMultiplexer:
         """Return number of config_hash cache invalidations."""
         return self._invalidation_count
 
+    @property
+    def stale_write_rejected_count(self) -> int:
+        """Return how many out-of-order late samples were refused instead of overwriting."""
+        return self._stale_write_rejected_count
+
+    def _cache_key(self, config_hash: str, track_id: str) -> str:
+        return f"{config_hash}:{track_id}"
+
+    def _restore_neighbor_cache(self) -> int:
+        """Reload unexpired-contract neighbor samples from the persistence store on restart."""
+        if self._cache_store is None:
+            return 0
+        restored = 0
+        for row in self._cache_store.load_neighbor_cache_entries(self._active_config_hash):
+            epoch = _parse_utc_epoch(row.get("observed_ts"))
+            features = row.get("features") or {}
+            track = str(row.get("track_id", "")).strip().upper()
+            if epoch is None or not track:
+                continue
+            cleaned = {
+                k: float(features[k])
+                for k in _SENSOR_CHANNELS
+                if k in features and features[k] is not None and math.isfinite(float(features[k]))
+            }
+            if len(cleaned) != len(_SENSOR_CHANNELS):
+                continue
+            key = (self._active_config_hash, track)
+            existing = self._neighbor_cache.get(key)
+            # Monotonic guard also applies during restore: never let an older row win.
+            if existing is None or epoch > existing[0]:
+                self._neighbor_cache[key] = (epoch, cleaned)
+                restored += 1
+        return restored
+
     def invalidate_cache(self, new_config_hash: str | None = None) -> int:
-        """Invalidate all cached neighbor telemetry on contract/policy change."""
-        cleared = len(self._neighbor_cache)
-        self._neighbor_cache.clear()
-        if new_config_hash:
+        """Invalidate cached neighbor telemetry on contract/policy change.
+
+        When a new config_hash is supplied (contract switch / rollback / restart
+        rebind), rows belonging to other hashes are purged while same-hash samples
+        survive and are rehydrated so an interruption recovery can keep emitting frames.
+        """
+        hash_changed = new_config_hash is not None and new_config_hash != self._active_config_hash
+        if new_config_hash is None:
+            cleared = len(self._neighbor_cache)
+            self._neighbor_cache.clear()
+            if self._cache_store is not None:
+                self._cache_store.purge_neighbor_cache(retain_config_hash=None)
+        elif hash_changed:
+            cleared = len(self._neighbor_cache)
+            self._neighbor_cache.clear()
+            if self._cache_store is not None:
+                # Drop legacy-contract rows; same-hash rows stay valid for recovery.
+                self._cache_store.purge_neighbor_cache(retain_config_hash=new_config_hash)
+        else:
+            cleared = 0
+        if new_config_hash is not None:
             self._active_config_hash = new_config_hash
+            if hash_changed or cleared:
+                self._restore_neighbor_cache()
         self._invalidation_count += 1
         return cleared
 
@@ -158,27 +259,134 @@ class SignalOutageMultiplexer:
         base = self._baseline_for_track(track_id)
         return {
             channel: float(base.get(channel, _DEFAULT_BASELINE[channel]))
-            for channel in _SENSOR_STD_KEYS
+            for channel in _SENSOR_CHANNELS
         }
+
+    def _write_neighbor_sample(
+        self,
+        track_id: str,
+        observed_epoch: float,
+        features: Mapping[str, float],
+    ) -> bool:
+        """Monotonic timestamp guard: late out-of-order reports cannot replace newer samples."""
+        norm_track = track_id.strip().upper()
+        key = (self._active_config_hash, norm_track)
+        existing = self._neighbor_cache.get(key)
+        if existing is not None and observed_epoch <= existing[0]:
+            self._stale_write_rejected_count += 1
+            return False
+        cleaned = {k: float(features[k]) for k in _SENSOR_CHANNELS}
+        self._neighbor_cache[key] = (observed_epoch, cleaned)
+        if self._cache_store is not None:
+            self._cache_store.save_neighbor_cache_entry(
+                cache_key=self._cache_key(self._active_config_hash, norm_track),
+                track_id=norm_track,
+                config_hash=self._active_config_hash,
+                observed_ts=_epoch_to_iso(observed_epoch),
+                features=cleaned,
+            )
+        return True
 
     def seed_neighbor_cache(
         self,
         track_id: str,
         observed_ts: Any,
         features: Mapping[str, float],
-    ) -> None:
-        """Populate neighbor cache directly under active config_hash."""
+    ) -> bool:
+        """Populate neighbor cache directly under active config_hash with monotonic guard."""
         epoch = _parse_utc_epoch(observed_ts)
         if epoch is None:
-            return
+            return False
         norm_track = track_id.strip().upper()
         cleaned = {
             k: float(features[k])
-            for k in _SENSOR_STD_KEYS
+            for k in _SENSOR_CHANNELS
             if k in features and features[k] is not None and math.isfinite(float(features[k]))
         }
-        if len(cleaned) == len(_SENSOR_STD_KEYS):
-            self._neighbor_cache[(self._active_config_hash, norm_track)] = (epoch, cleaned)
+        if len(cleaned) != len(_SENSOR_CHANNELS):
+            return False
+        return self._write_neighbor_sample(norm_track, epoch, cleaned)
+
+    def _channel_std(self, baseline: Mapping[str, float], channel: str) -> float:
+        std_key = _SENSOR_STD_KEYS[channel]
+        return max(1.0, float(baseline.get(std_key, _DEFAULT_BASELINE[std_key])))
+
+    def _evaluate_neighbor_candidate(
+        self,
+        target_track: str,
+        nb_track: str,
+        nb_epoch: float,
+        nb_feats: Mapping[str, float],
+        dec_epoch: float,
+    ) -> _NeighborCandidate:
+        """Apply freshness, self-baseline, and inter-track offset gates to one neighbor."""
+        target_baseline = self._baseline_for_track(target_track)
+        nb_baseline = self._baseline_for_track(nb_track)
+        age = dec_epoch - nb_epoch
+        reasons: list[str] = []
+        if not (0.0 <= age <= self._policy.neighbor_ttl_sec):
+            reasons.append(f"neighbor_ttl_expired[age={age:.1f}s]")
+
+        max_self_z = 0.0
+        for channel in _SENSOR_CHANNELS:
+            mu = float(nb_baseline.get(channel, _DEFAULT_BASELINE[channel]))
+            sigma = self._channel_std(nb_baseline, channel)
+            self_z = abs(float(nb_feats[channel]) - mu) / sigma
+            max_self_z = max(max_self_z, self_z)
+        if max_self_z > self._policy.neighbor_baseline_gate_z:
+            reasons.append(
+                f"neighbor_self_baseline_gate[z={max_self_z:.2f}>{self._policy.neighbor_baseline_gate_z:.2f}]"
+            )
+
+        max_offset_z = 0.0
+        for channel in _SENSOR_CHANNELS:
+            nb_mu = float(nb_baseline.get(channel, _DEFAULT_BASELINE[channel]))
+            tgt_mu = float(target_baseline.get(channel, _DEFAULT_BASELINE[channel]))
+            sigma = self._channel_std(target_baseline, channel)
+            offset_z = abs(nb_mu - tgt_mu) / sigma
+            max_offset_z = max(max_offset_z, offset_z)
+        if max_offset_z > self._policy.neighbor_offset_gate_z:
+            reasons.append(
+                f"inter_track_offset_gate[z={max_offset_z:.2f}>{self._policy.neighbor_offset_gate_z:.2f}]"
+            )
+
+        return _NeighborCandidate(
+            track_id=nb_track,
+            observed_epoch=nb_epoch,
+            age_sec=age,
+            eligible=not reasons,
+            rejection_reasons=tuple(reasons),
+            raw_features=dict(nb_feats),
+            max_self_baseline_z=max_self_z,
+            max_offset_z=max_offset_z,
+        )
+
+    def _calibrate_neighbor(
+        self,
+        target_track: str,
+        nb_track: str,
+        nb_feats: Mapping[str, float],
+    ) -> tuple[dict[str, float], dict[str, float]]:
+        """Map neighbor readings onto the target track via per-channel baseline offset."""
+        target_baseline = self._baseline_for_track(target_track)
+        nb_baseline = self._baseline_for_track(nb_track)
+        shrink = self._policy.calibration_shrink
+        calibrated: dict[str, float] = {}
+        offsets: dict[str, float] = {}
+        for channel in _SENSOR_CHANNELS:
+            tgt_mu = float(target_baseline.get(channel, _DEFAULT_BASELINE[channel]))
+            nb_mu = float(nb_baseline.get(channel, _DEFAULT_BASELINE[channel]))
+            raw = float(nb_feats[channel])
+            offset = shrink * (raw - nb_mu)
+            offsets[channel] = round(tgt_mu - nb_mu, 6)
+            calibrated[channel] = tgt_mu + offset
+        calibration_meta = {
+            "method": "baseline_offset_shrink",
+            "raw_source_track_id": nb_track,
+            "shrink": shrink,
+            "per_channel_baseline_offset": offsets,
+        }
+        return calibrated, calibration_meta
 
     def resolve_signal(
         self,
@@ -236,7 +444,7 @@ class SignalOutageMultiplexer:
         sensors = reading.sensor_dict()
         all_live_present = all(
             sensors[ch] is not None and math.isfinite(float(sensors[ch]))
-            for ch in _SENSOR_STD_KEYS
+            for ch in _SENSOR_CHANNELS
         )
         live_fresh = (
             live_age is not None
@@ -244,8 +452,8 @@ class SignalOutageMultiplexer:
         )
 
         if reading.stream_alive and not is_ood and all_live_present and live_fresh:
-            resolved_live = {ch: float(sensors[ch]) for ch in _SENSOR_STD_KEYS}
-            self._neighbor_cache[(self._active_config_hash, track)] = (obs_epoch, resolved_live)
+            resolved_live = {ch: float(sensors[ch]) for ch in _SENSOR_CHANNELS}
+            accepted = self._write_neighbor_sample(track, float(obs_epoch), resolved_live)
             return MuxResolutionResult(
                 track_id=track,
                 tier=OutageTier.LIVE_STREAM,
@@ -257,6 +465,7 @@ class SignalOutageMultiplexer:
                 ood_reasons=(),
                 config_hash=self._active_config_hash,
                 fallback_used=False,
+                stale_sample_dropped=not accepted,
             )
 
         outage_reason = (
@@ -267,33 +476,68 @@ class SignalOutageMultiplexer:
             ))
         )
 
-        # Tier 2: Neighbor track cache under matching active_config_hash
-        best_neighbor: tuple[float, str, dict[str, float]] | None = None
-        if dec_epoch is not None:
+        # Tier 2: gated, calibrated neighbor track cache under matching active_config_hash
+        candidate_evals: list[_NeighborCandidate] = []
+        best_eligible: _NeighborCandidate | None = None
+        if dec_epoch is not None and self._policy.enable_neighbor_borrow:
             for nb_track in self._topology.get(track, ()):
                 cached = self._neighbor_cache.get((self._active_config_hash, nb_track))
                 if cached is None:
+                    candidate_evals.append(
+                        _NeighborCandidate(
+                            track_id=nb_track,
+                            observed_epoch=float("nan"),
+                            age_sec=float("nan"),
+                            eligible=False,
+                            rejection_reasons=("no_cached_sample",),
+                            raw_features={},
+                            max_self_baseline_z=float("nan"),
+                            max_offset_z=float("nan"),
+                        )
+                    )
                     continue
                 nb_epoch, nb_feats = cached
-                nb_age = dec_epoch - nb_epoch
-                if 0.0 <= nb_age <= self._policy.neighbor_ttl_sec:
-                    if best_neighbor is None or nb_epoch > best_neighbor[0]:
-                        best_neighbor = (nb_epoch, nb_track, dict(nb_feats))
+                cand = self._evaluate_neighbor_candidate(
+                    target_track=track,
+                    nb_track=nb_track,
+                    nb_epoch=nb_epoch,
+                    nb_feats=nb_feats,
+                    dec_epoch=dec_epoch,
+                )
+                candidate_evals.append(cand)
+                if cand.eligible and (best_eligible is None or nb_epoch > best_eligible.observed_epoch):
+                    best_eligible = cand
 
-        if best_neighbor is not None:
-            _, nb_track, nb_feats = best_neighbor
+        candidate_payload = tuple(c.to_dict() for c in candidate_evals)
+
+        if best_eligible is not None:
+            calibrated_feats, calibration_meta = self._calibrate_neighbor(
+                target_track=track,
+                nb_track=best_eligible.track_id,
+                nb_feats=best_eligible.raw_features,
+            )
+            calibration_meta["selected_track_id"] = best_eligible.track_id
+            calibration_meta["candidate_age_sec"] = round(best_eligible.age_sec, 3)
             return MuxResolutionResult(
                 track_id=track,
                 tier=OutageTier.NEIGHBOR_CACHE,
-                source_track_id=nb_track,
-                resolved_features=nb_feats,
+                source_track_id=best_eligible.track_id,
+                resolved_features=calibrated_feats,
                 outage_reason=outage_reason,
                 ood_score=ood_energy,
                 ood_rejected=is_ood,
                 ood_reasons=ood_reasons,
                 config_hash=self._active_config_hash,
                 fallback_used=True,
+                calibration=calibration_meta,
+                neighbor_candidates=candidate_payload,
             )
+
+        neighbor_reason = outage_reason
+        if not self._policy.enable_neighbor_borrow:
+            neighbor_reason = "neighbor_borrow_disabled"
+        elif candidate_evals and all(not c.eligible for c in candidate_evals):
+            neighbor_reason = "neighbor_gate_rejected"
 
         # Tier 3: Depot historical baseline fallback
         return MuxResolutionResult(
@@ -301,10 +545,11 @@ class SignalOutageMultiplexer:
             tier=OutageTier.DEPOT_BASELINE,
             source_track_id=f"BASELINE:{track}",
             resolved_features=baseline_feats,
-            outage_reason=outage_reason,
+            outage_reason=neighbor_reason,
             ood_score=ood_energy,
             ood_rejected=is_ood,
             ood_reasons=ood_reasons,
             config_hash=self._active_config_hash,
             fallback_used=True,
+            neighbor_candidates=candidate_payload,
         )

@@ -11,7 +11,7 @@
 1. `depot_stream_guard`：无跨模块依赖，负责车号规范化（NFKC、去零宽字符、保留前导零）、空值哨兵替换及 `event_ts <= decision_ts` 因果截断。
 2. `turnout_schema_bridge`：无跨模块依赖，负责道岔与股道联锁特征跨代桥接、速度分箱与基于 `config_hash` 的转换缓存。
 3. `headway_welford_stat`：无跨模块依赖，使用单趟 Welford 算法仅对历史截止窗内样本拟合统计量，并提供零方差防除零标准化。
-4. `signal_outage_mux`：无跨模块依赖，执行物理域与马氏能量 OOD 拒判，并按实时流、近邻股道缓存、段场历史基线三级策略兜底。
+4. `signal_outage_mux`：无跨模块依赖，执行物理域与马氏能量 OOD 拒判，并按实时流、近邻股道缓存、段场历史基线三级策略兜底；邻道借用经双门限资格审查与逐通道基线偏移校准，缓存写入带单调时间戳门卫并可经 SQLite 持久化跨重启恢复。
 5. `tram_batch_packer`：无跨模块依赖，构造显式掩码对齐变长特征序列，确保填充哨兵不渗入池化与投影计算。
 6. `tram_contract_vault`：依赖 `wal_store` 与下游缓存接口（`turnout_schema_bridge`、`signal_outage_mux`、`depot_feat_audit`），执行 DAG 环路检查、乐观锁升版/回切与 `config_hash` 广播失效。
 7. `depot_feat_audit`：无跨模块依赖，维护 SHA-256 哈希链审计台账与同目录临时文件原子替换导出。
@@ -26,6 +26,13 @@
 ## 4. 存储并发与缓存一致性
 
 契约状态持久化于 SQLite WAL 模式。每次升版或回滚均在 `BEGIN IMMEDIATE` 事务中校验 `expected_version == active_version`，拦截并发陈旧提交。提交成功后生成新的 `config_hash`（回滚亦生成区分代次的哈希），同步触发 `turnout_schema_bridge`、`signal_outage_mux` 与 `depot_feat_audit` 清理旧缓存。
+
+### 4.1 邻道缓存的借用门限、校准与恢复语义
+
+- **门限优先于校准**：L2 检索先按拓扑枚举候选并并行评估 TTL、邻道自基线 z 值与股道间基线差 z 值；任一不过即标记原因并排除，全部失败才降级 L3，保证出帧不被“等邻道来齐”阻塞——单个合格候选即可出帧，多个时取最新。
+- **校准映射**：合格邻道的读数不直接进入特征，而是按 `目标基线 + shrink * (邻道观测 - 邻道基线)` 映射到目标股道尺度，`shrink ∈ [0,1]` 可对残差做保守收缩；门限 z 值、偏移量与候选诊断全部回写到特征帧的 `signal_mux` 块。
+- **单调写入门卫**：内存缓存与 `depot_telemetry_cache` 表均以 `(config_hash, track_id)` 为键，写入前比较 `observed_epoch`，迟到或同戳补报被拒绝计数，确保同股道最新样本不被乱序旧数据覆盖；L1 实时帧仍返回当次实时读数，仅以 `stale_sample_dropped` 标注缓存未更新。
+- **重启恢复与契约隔离**：mux 构造时从持久化层仅加载激活 `config_hash` 的行并在装载时再次应用单调门卫；`invalidate_cache(new_hash)` 在哈希变更时清除内存并删除持久化层异哈希行，同哈希行保留并重新水合，从而“同契约中断恢复可复用未过期缓存、契约切换后旧版缓存绝不进入重启后的特征帧”。TTL 始终在读取路径按决策时刻判定，恢复不改变过期语义。
 
 ## 5. 运维接口与离线评测
 

@@ -181,3 +181,67 @@ class TramWalStore:
                     _utc_now_iso(),
                 ),
             )
+
+    def save_neighbor_cache_entry(
+        self,
+        cache_key: str,
+        track_id: str,
+        config_hash: str,
+        observed_ts: str,
+        features: Mapping[str, float],
+    ) -> None:
+        """Upsert one neighbor telemetry sample keyed by config_hash and track."""
+        with self.begin_immediate() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO depot_telemetry_cache (
+                    cache_key, track_id, config_hash, observed_ts, features_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cache_key,
+                    track_id,
+                    config_hash,
+                    observed_ts,
+                    json.dumps(dict(features), sort_keys=True, ensure_ascii=False),
+                    _utc_now_iso(),
+                ),
+            )
+
+    def load_neighbor_cache_entries(self, config_hash: str) -> list[dict[str, Any]]:
+        """Load all stored neighbor samples bound to one config_hash contract."""
+        conn = self.connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT cache_key, track_id, config_hash, observed_ts, features_json
+                FROM depot_telemetry_cache
+                WHERE config_hash = ?
+                ORDER BY observed_ts ASC
+                """,
+                (config_hash,),
+            ).fetchall()
+            return [
+                {
+                    "cache_key": str(row["cache_key"]),
+                    "track_id": str(row["track_id"]),
+                    "config_hash": str(row["config_hash"]),
+                    "observed_ts": str(row["observed_ts"]),
+                    "features": json.loads(row["features_json"]),
+                }
+                for row in rows
+            ]
+        finally:
+            conn.close()
+
+    def purge_neighbor_cache(self, retain_config_hash: str | None) -> int:
+        """Purge telemetry cache rows, optionally retaining entries of one config_hash."""
+        with self.begin_immediate() as conn:
+            if retain_config_hash is None:
+                cur = conn.execute("DELETE FROM depot_telemetry_cache")
+            else:
+                cur = conn.execute(
+                    "DELETE FROM depot_telemetry_cache WHERE config_hash != ?",
+                    (retain_config_hash,),
+                )
+            return int(cur.rowcount if cur.rowcount is not None else 0)
